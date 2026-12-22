@@ -30,7 +30,7 @@ class FileScanner {
                 final track = File(entity.path);
                 final modificationDate = await track.lastModified();
                 final uri = track.uri.toString();
-                if (map[uri] != null && map[uri]!.isAtSameMomentAs(modificationDate)) {
+                if (map[uri]!.isAtSameMomentAs(modificationDate)) {
                     map.remove(uri);
                     continue;
                 }
