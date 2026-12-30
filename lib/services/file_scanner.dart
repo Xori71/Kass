@@ -1,37 +1,74 @@
+import 'dart:async';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:audio_metadata_reader/audio_metadata_reader.dart';
 import 'package:drift/drift.dart';
-import 'package:kass/database/database.dart';
+import 'package:kass/data/database/database.dart';
+import 'package:kass/data/repository.dart';
+import 'package:kass/data/settings_repository.dart';
+import 'package:permission_handler/permission_handler.dart';
 
 class FileScanner {
-    final KassDatabase database;
+    bool isScanning = false;
+    final Repository _repository;
+    final SettingsRepository _settingsRepository;
+    String? _currentScanDir;
 
-    FileScanner(this.database);
+    FileScanner({
+        required this._repository,
+        required this._settingsRepository
+    }) {
+        _currentScanDir = _settingsRepository.scanDir;
+        scanDir(_currentScanDir!);
+        _settingsRepository.addListener(_onSettingsChange);
+    }
+
+    void _onSettingsChange() {
+        final newScanDir = _settingsRepository.scanDir;
+        if (newScanDir != _currentScanDir) {
+            scanDir(newScanDir);
+        }
+    }
 
     Future<void> scanDir(String path) async {
-        final directory = Directory(path);
+        if (!await _requestAndroidPermissions()) return;
+
+        if (isScanning) return;
+        isScanning = true;
+
+        final directory = Directory(path.trim());
+        // DEBUG
+        print("Scanning $directory");
         var exists = await directory.exists();
         // TODO: Implement more robust error information
-        if (!exists) { return; }
+        if (!exists) {
+            // DEBUG
+            print("$directory does not exist");
+            isScanning = false;
+        }
 
         // Map of file URIs as keys and lastModified tags as indices
-        final map = await database.getAllUrisWithTimestamps();
-        List<SongsCompanion> songsCompanionList = [];
-        await for (var entity in directory.list(recursive: true, followLinks: false)) {
-            if (entity is File) {
+        final map = await _repository.getAllUrisWithTimestamps();
+        final result = await Isolate.run(() async {
+            List<SongsCompanion> songsCompanionList = [];
+
+            for (final entity in directory.listSync(recursive: true, followLinks: false)) {
+                if (entity is! File) continue;
+
                 final isSupported = supportedFileExtensions.any(
                     (ext) => entity.path.toLowerCase().endsWith(ext),
                 );
-                if (!isSupported) {
-                    continue;
-                }
+                if (!isSupported) continue;
 
                 final track = File(entity.path);
-                final modificationDate = await track.lastModified();
+                final modificationDate = track.lastModifiedSync();
                 final uri = track.uri.toString();
-                if (map[uri]!.isAtSameMomentAs(modificationDate)) {
-                    map.remove(uri);
+                final savedModificationDate = map.remove(uri);
+                if (savedModificationDate != null &&
+                    savedModificationDate.millisecondsSinceEpoch ~/ 1000 ==
+                    modificationDate.millisecondsSinceEpoch ~/ 1000
+                ) {
                     continue;
                 }
 
@@ -55,10 +92,21 @@ class FileScanner {
                 );
                 songsCompanionList.add(songsCompanion);
             }
-        }
-        await database.insertScannedFiles(songsCompanionList);
-        final uriList = map.keys.toList();
+            return (songList: songsCompanionList, songsToRemove: map.keys.toList());
+        });
+
+        await _repository.insertScannedFiles(result.songList);
         // Quick clean-up of deleted songs
-        await database.removeDeletedSongs(uriList); 
+        await _repository.removeDeletedSongs(result.songsToRemove);
+        isScanning = false;
+    }
+
+    Future<bool> _requestAndroidPermissions() async {
+        if (!Platform.isAndroid) return true;
+
+        if (await Permission.audio.request().isGranted) return true;
+        if (await Permission.storage.request().isGranted) return true;
+
+        return false;
     }
 }

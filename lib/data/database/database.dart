@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 import 'package:drift_flutter/drift_flutter.dart';
-import 'package:kass/database/tables/songs.dart';
+import 'package:kass/data/database/model/song_ordering.dart';
+import 'package:kass/data/tables/songs.dart';
 import 'package:path_provider/path_provider.dart';
 
 part 'database.g.dart';
@@ -28,14 +29,34 @@ class KassDatabase extends _$KassDatabase {
         });
     }
 
-    Future<Map<String, DateTime>> getAllUrisWithTimestamps() async {
+    // TODO: Make the function receive the data from the preferences file
+    Stream<List<Song>> getAllSongs(
+        SongOrderingFilter orderBy,
+        SongOrderingDirection direction
+    ) {
+        final orderingMode = direction == SongOrderingDirection.asc ? OrderingMode.asc : OrderingMode.desc;
+        return (select(songs)
+            ..orderBy([
+                (t) => switch(orderBy) {
+                    SongOrderingFilter.title => OrderingTerm(expression: t.title, mode: orderingMode),
+                    SongOrderingFilter.artist => OrderingTerm(expression: t.artist, mode: orderingMode),
+                    SongOrderingFilter.album => OrderingTerm(expression: t.album, mode: orderingMode),
+                    SongOrderingFilter.albumArtist => OrderingTerm(expression: t.albumArtist, mode: orderingMode),
+                    SongOrderingFilter.date => OrderingTerm(expression: t.date, mode: orderingMode),
+                    SongOrderingFilter.duration => OrderingTerm(expression: t.duration, mode: orderingMode)
+                },
+                // Tie-breaker
+                (t) => OrderingTerm(expression: t.artist, mode: orderingMode),
+                // Keeps the ordering deterministic
+                (t) => OrderingTerm(expression: t.id, mode: orderingMode)
+            ])
+        ).watch();
+    }
+
+    Future<List<TypedResult>> getAllUrisWithTimestamps() async {
         final query = selectOnly(songs)..addColumns([songs.uri, songs.lastModified]);
         final rows = await query.get();
-        final map = <String, DateTime>{};
-        for (final row in rows) {
-            map[row.read(songs.uri)!] = row.read(songs.lastModified)!;
-        }
-        return map;
+        return rows;
     }
 
     Future<void> removeDeletedSongs(List<String> uriList) async {

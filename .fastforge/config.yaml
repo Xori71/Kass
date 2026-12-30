@@ -1,0 +1,4 @@
+project:
+  display_name: Kass
+  app_id: com.xori.kass
+  description: A music player built with flutter
